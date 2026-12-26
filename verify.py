@@ -73,7 +73,7 @@ def client(timeout=25):
 
     try:
         rpc(1, "initialize", {"clientInfo": {"name": "relay_check", "title": "Relay Verification",
-                                              "version": "1.1.0"}})
+                                              "version": "1.2.0"}})
         rpc(None, "initialized", {})
         yield rpc
     finally:
@@ -93,6 +93,37 @@ def clean(value):
     return unicodedata.normalize("NFC", value.replace("\r\n", "\n").strip())
 
 
+def settings_summary(steps, thread, historical=False):
+    """Local per-execution requests and the current thread snapshot are distinct."""
+    def field(value, fallback):
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())
+        return fallback
+
+    lines = ["交接请求（本地记录）"]
+    for number, step in enumerate(steps, 1):
+        label = "本轮" if number == len(steps) else f"第 {number} 轮"
+        selection = step.get("selection")
+        if not isinstance(selection, dict):
+            lines.append(f"{label}  未记录请求参数")
+            continue
+        model = field(selection.get("model"), "未指定")
+        effort = field(selection.get("effort"), "未指定")
+        fast = {"on": "请求开启", "off": "请求关闭"}.get(str(selection.get("fast")), "未指定")
+        lines.append(f"{label}  模型 {model} · 推理强度 {effort} · Fast {fast}")
+    if any("未指定" in line for line in lines):
+        lines.append("未指定的参数由 Codex CLI 或原会话决定。")
+
+    model = field(thread.get("model"), "未返回")
+    effort = field(thread.get("reasoningEffort"), "未返回")
+    tier = field(thread.get("serviceTier"), "未返回")
+    lines.append(f"会话当前配置（Codex 返回）  模型 {model} · 推理强度 {effort} · 服务层 {tier}")
+    if historical:
+        lines.append("匹配的是历史轮次，不能用当前配置推断该轮的实际设置。")
+    lines.append("以上信息无法确认本轮 Fast 是否生效或实际计费档位。")
+    return "\n".join(lines) + "\n"
+
+
 def compare(rpc, project, record):
     tid = str(UUID(record["thread"]))
     events = record["events"]
@@ -109,7 +140,7 @@ def compare(rpc, project, record):
         return False, info + "找到了 Codex 会话，尚无完整的执行报告。任务可能仍在执行或已经中断。"
     turns = rpc(3, "thread/turns/list", {"threadId": tid, "itemsView": "full",
                                          "limit": 10, "sortDirection": "desc"})["data"]
-    for turn in turns:
+    for position, turn in enumerate(turns):
         if turn["status"] != "completed":
             continue
         items = turn["items"]
@@ -130,8 +161,9 @@ def compare(rpc, project, record):
                  f"其他 {len(commands)-ok-failed} 条。" if commands else "本轮没有终端命令记录。")
         reviewed = any(e.get("role") == "审核" and e.get("text") for e in events[steps[-1]+1:])
         review = "已记录审核意见。" if reviewed else "本轮还没有保存审核意见。"
+        settings = settings_summary([events[i] for i in steps], thread, historical=position > 0)
         return True, ("已核实 Codex 收到任务并完成回复。\n项目、会话编号、任务正文和回执均匹配。\n"
-                      + info + proof + "\n" + review + "此工具无法确认审核模型的身份。"
+                      + info + settings + proof + "\n" + review + "此工具无法确认审核模型的身份。"
                       + "\n\nCodex 会话中的回复节选\n" + answers[-1][:380])
     return False, info + "最近 10 轮中未找到任务正文和回执同时匹配的已完成轮次，暂时不能确认。"
 

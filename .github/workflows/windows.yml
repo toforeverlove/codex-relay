@@ -2,7 +2,7 @@ name: Windows compatibility
 on:
   workflow_dispatch:
   push:
-    branches: [main, windows-support]
+    branches: [main]
 permissions:
   contents: read
 
@@ -43,3 +43,5 @@ jobs:
           New-Item -Path $env:CODEX_HOME -ItemType Directory | Out-Null
           python -I -X utf8 tests/cli_smoke.py
           if ($LASTEXITCODE -ne 0) { throw 'CLI compatibility check failed' }
+          python -I -X utf8 tests/cli_loopback.py
+          if ($LASTEXITCODE -ne 0) { throw 'Model, effort or Fast request did not match' }

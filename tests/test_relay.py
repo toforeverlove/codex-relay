@@ -25,16 +25,28 @@ if args in (["--version"], ["login", "status"]):
     print("offline fixture")
     sys.exit(0)
 
+if args[:2] == ["debug", "models"]:
+    print(json.dumps({"models": [
+        {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list",
+         "supported_reasoning_levels": [{"effort": e} for e in ("high", "medium", "ultra")],
+         "additional_speed_tiers": ["fast"]},
+        {"slug": "gpt-example", "display_name": "GPT Example", "visibility": "list",
+         "supported_reasoning_levels": [{"effort": "medium"}], "additional_speed_tiers": []},
+    ]}))
+    sys.exit(0)
+
 def emit(**event):
     sys.stdout.buffer.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
     sys.stdout.buffer.flush()
 
-assert args[:7] == ["-a", "never", "exec", "-s", "workspace-write", "--no-subagents", "--json"]
-assert args[-1] == "-"
 text = sys.stdin.buffer.read().decode("utf-8")
 tid = args[args.index("resume") + 1] if "resume" in args else str(uuid.uuid4())
 with (base / "calls").open("a", encoding="utf-8") as out:
     print(json.dumps([tid, text, args]), file=out)
+assert args[:5] == ["-a", "never", "exec", "-s", "workspace-write"]
+assert "--json" in args
+assert ("--no-subagents" in args) == ("resume" not in args)
+assert args[-1] == "-"
 emit(type="thread.started", thread_id=tid)
 if text.endswith("HOLD"):
     (base / "waiting").touch()
@@ -73,6 +85,7 @@ class RelayTests(unittest.TestCase):
         stub = self.base / "模拟 Codex.py"
         stub.write_text(STUB, encoding="utf-8")
         shutil.copyfile(SCRIPTS / "relay.py", self.script)
+        shutil.copyfile(SCRIPTS / "selection.py", scripts / "selection.py")
         runtime = scripts / "runtime_support.py"
         shutil.copyfile(SCRIPTS / runtime.name, runtime)
         with runtime.open("a", encoding="utf-8") as out:
@@ -112,6 +125,9 @@ class RelayTests(unittest.TestCase):
         self.assertNotIn("需求乙", c[1])
         for call in (a, b, c):
             self.assertEqual("--skip-git-repo-check" in call[2], not git)
+            self.assertEqual("--no-subagents" in call[2], "resume" not in call[2])
+            for flag in ("--model", "--effort", "--service-tier"):
+                self.assertNotIn(flag, call[2])
         record = json.loads(self.relay("show", "alpha"))
         self.assertEqual(record["thread"], a[0])
         first, review, last = record["events"]
@@ -125,6 +141,76 @@ class RelayTests(unittest.TestCase):
 
     def test_plain_folder(self):
         self.exercise(git=False)
+
+    def test_preferences_preview(self):
+        catalog = self.relay("models")
+        self.assertIn("gpt-6.3-astra", catalog)
+        self.assertIn("gpt-example", catalog)
+        preview = self.relay("preview", "--prefer", "GPT-6.3 Astra，推理强度极致，开启 Fast")
+        self.assertIn("gpt-6.3-astra", preview)
+        self.assertIn("ultra", preview)
+        self.assertIn("开启", preview)
+        self.relay("preview", "--prefer", "开启 Fast，关闭 Fast", ok=False)
+        self.assertFalse((self.base / "calls").exists())
+        self.assertFalse((self.project / ".codex-relay-local").exists())
+
+    def test_fast_selection(self):
+        for fast, tier in (("on", "fast"), ("off", "default")):
+            task = "speed-" + fast
+            self.relay("start", task, "--model", "GPT-6.3 Astra", "--effort", "ultra",
+                       "--fast", fast, text="指定模型、强度和速度")
+            event = json.loads(self.relay("show", task))["events"][0]
+            self.assertEqual(event["selection"], {"model": "gpt-6.3-astra", "effort": "ultra",
+                                                  "fast": fast})
+            argv = self.calls()[-1][2]
+            for flag, value in (("--model", "gpt-6.3-astra"), ("--effort", "ultra"),
+                                ("--service-tier", tier)):
+                self.assertEqual(argv.count(flag), 1)
+                self.assertEqual(argv[argv.index(flag) + 1], value)
+
+    def test_model_selection_and_resume(self):
+        self.relay("start", "custom", "--model", "GPT-6.3 Astra", "--effort", "ultra",
+                   text="选用指定模型")
+        self.relay("review", "custom", text="继续修正")
+        self.relay("fix", "custom", text="继承选择")
+        self.relay("fix", "custom", "--effort", "high", text="保留模型")
+        self.relay("start", "plain", text="不继承其他任务")
+        calls = self.calls()
+        self.assertEqual(len(calls), 4)
+        records = json.loads(self.relay("show", "custom"))["events"]
+        steps = [row for row in records if row["role"] == "执行"]
+        self.assertEqual(len(steps), 3)
+        for i, effort in enumerate(("ultra", "ultra", "high")):
+            expected = {"model": "gpt-6.3-astra", "effort": effort}
+            self.assertEqual(steps[i]["selection"], expected)
+            tid, _, argv = calls[i]
+            self.assertEqual(tid, calls[0][0])
+            self.assertEqual("resume" in argv, i > 0)
+            self.assertEqual("--no-subagents" in argv, i == 0)
+            self.assertNotIn("--service-tier", argv)
+            for flag in ("--model", "--effort"):
+                self.assertEqual(argv.count(flag), 1)
+                self.assertEqual(argv[argv.index(flag) + 1], expected[flag[2:]])
+        self.assertNotEqual(calls[-1][0], calls[0][0])
+        self.assertEqual(calls[-1][2], ["-a", "never", "exec", "-s", "workspace-write",
+                                       "--no-subagents", "--json", "--skip-git-repo-check", "-"])
+        plain = json.loads(self.relay("show", "plain"))["events"][0]
+        self.assertEqual(plain.get("selection", {}), {})
+
+    def test_model_only_and_invalid_overrides(self):
+        self.relay("start", "model-only", "--model", "gpt-example", text="只指定模型")
+        event = json.loads(self.relay("show", "model-only"))["events"][0]
+        self.assertEqual(event["selection"], {"model": "gpt-example"})
+        argv = self.calls()[0][2]
+        self.assertEqual(argv[argv.index("--model") + 1], "gpt-example")
+        self.assertNotIn("--effort", argv)
+        self.relay("start", "unknown", "--model", "gpt-unknown", text="未知模型", ok=False)
+        self.relay("start", "bad-level", "--model", "gpt-example", "--effort", "ultra",
+                   text="模型不支持该强度", ok=False)
+        self.relay("start", "bad-speed", "--model", "gpt-example", "--fast", "on",
+                   text="模型不支持加速", ok=False)
+        self.relay("fix", "model-only", "--fast", "on", text="不能给继承的模型开启加速", ok=False)
+        self.assertEqual(len(self.calls()), 1)
 
     @unittest.skipUnless(shutil.which("git"), "Git unavailable")
     def test_git_folder(self):

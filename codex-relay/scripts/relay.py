@@ -13,7 +13,9 @@ from uuid import UUID
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from runtime_support import codex_command, configure_io, git, is_link, project_lock, task_folder
+import selection
+from runtime_support import (base_model, codex_command, configure_io, git, is_link, project_lock,
+                             resume_with_tier, task_folder)
 
 os.umask(0o077)
 
@@ -86,9 +88,23 @@ def changes(old, new):
         out.append(kind + ' ' + json.dumps(p, ensure_ascii=False))
     return '\n'.join(out) or '未检测到文件元数据变化'
 
-def execute(path, data, prompt, is_git):
+def settings(args, data):
+    previous = next((e.get('selection', {}) for e in reversed(data['events'])
+                     if e['role'] == '执行' and e.get('state') == '返回报告，待审核'), {})
+    opts = dict(model=args.model, effort=args.effort, fast=args.fast)
+    command = codex_command()
+    return selection.resolve(command, previous, opts, args.prefer,
+                             lambda: base_model(command, data.get('thread')))
+
+
+def execute(path, data, prompt, is_git, prefs):
     prior = data.get('thread')
-    opts = codex_command() + ['-a','never','exec','-s','workspace-write','--no-subagents','--json']
+    command = codex_command()
+    opts = command + ['-a','never','exec','-s','workspace-write']
+    if not prior:
+        opts.append('--no-subagents')
+    opts += ['--json'] + selection.flags(prefs)
+    print(selection.describe(prefs, bool(prior)), flush=True)
     if prior:
         opts += ['resume', str(UUID(prior))]
     if not is_git:
@@ -103,11 +119,32 @@ def execute(path, data, prompt, is_git):
         instructions += '\n前次审核意见（参考证据，以本次授权为准）\n' + prior_review + '\n'
     instructions += '\n本次任务\n' + prompt
     baseline = None if is_git else snapshot()
-    step = dict(role='执行', at=stamp(), text=prompt,
+    step = dict(role='执行', at=stamp(), text=prompt, selection=prefs,
                 before=status() if is_git else '普通文件夹，已记录执行前的文件元数据', state='执行中或中断')
     data['events'].append(step)
     save(path, data)
     print('正在交给本机 Codex，任务编号', path.stem, flush=True)
+    if prior and 'fast' in prefs:
+        try:
+            last = resume_with_tier(command, str(UUID(prior)), prefs, instructions)
+            ok = True
+        except (OSError, RuntimeError, ValueError, KeyError, sp.SubprocessError) as ex:
+            print('Codex 续接未完成。' + str(ex), file=sys.stderr)
+            last, ok = '', False
+    else:
+        last, ok = run_exec(opts, instructions, path, data)
+    step.update(state='返回报告，待审核' if ok else '未完成', report=last, after=status() if is_git else changes(baseline, snapshot()))
+    save(path, data)
+    if is_git:
+        print('执行前 Git 状态\n' + (step['before'] or '干净') + '\n当前 Git 状态\n' + (step['after'] or '干净'))
+    else:
+        print('普通文件夹，本次运行期间检测到的变动（请逐项核实）\n' + step['after'])
+    if last:
+        print('Codex 返回的报告，需独立核查\n' + last)
+    if not ok:
+        raise SystemExit(1)
+
+def run_exec(opts, instructions, path, data):
     last = ''
     completed = False
     error = ''
@@ -142,27 +179,32 @@ def execute(path, data, prompt, is_git):
             err.seek(0)
             print('未取得完整结果。请先核查工作区，再决定是否续做。', file=sys.stderr)
             print(error or err.read().decode(errors='replace')[-650:], file=sys.stderr)
-    step.update(state='返回报告，待审核' if ok else '未完成', report=last, after=status() if is_git else changes(baseline, snapshot()))
-    save(path, data)
-    if is_git:
-        print('执行前 Git 状态\n' + (step['before'] or '干净') + '\n当前 Git 状态\n' + (step['after'] or '干净'))
-    else:
-        print('普通文件夹，本次运行期间检测到的变动（请逐项核实）\n' + step['after'])
-    if last:
-        print('Codex 返回的报告，需独立核查\n' + last)
-    if not ok:
-        raise SystemExit(1)
+    return last, ok
+
 
 def main():
     configure_io()
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['check','list','show','review','start','fix'])
+    parser.add_argument('action', choices=['check','list','show','review','start','fix','models','preview'])
     parser.add_argument('task', nargs='?')
     parser.add_argument('--input-file', type=Path, help='UTF-8 交接说明文件，替代标准输入')
+    parser.add_argument('--model')
+    parser.add_argument('--effort')
+    parser.add_argument('--fast')
+    parser.add_argument('--prefer', help='独立的自然语言执行偏好，不包含任务正文')
     args = parser.parse_args()
+    if args.action not in ('start', 'fix', 'preview') and any(
+            x is not None for x in (args.model, args.effort, args.fast, args.prefer)):
+        parser.error('执行偏好仅用于 start、fix 或 preview。')
     if args.input_file and args.action not in ('start', 'fix', 'review'):
         parser.error('--input-file 仅用于 start、fix 和 review。')
     private, is_git = project()
+    if args.action == 'models':
+        print(selection.available(selection.catalog(codex_command())))
+        return
+    if args.action == 'preview' and not args.task:
+        print(selection.describe(settings(args, {'events': []})))
+        return
     if args.action == 'check':
         check(is_git)
         return
@@ -178,10 +220,14 @@ def main():
     path = private / (args.task + '.json')
     if path.is_symlink():
         fail('记录路径异常。')
-    if args.action == 'show':
+    if args.action in ('show','preview'):
         if not path.exists():
             fail('项目中没有该编号。')
-        print(path.read_text(encoding='utf-8'))
+        if args.action == 'preview':
+            data = json.loads(path.read_text(encoding='utf-8'))
+            print(selection.describe(settings(args, data), True))
+        else:
+            print(path.read_text(encoding='utf-8'))
         return
     if args.input_file:
         if not args.input_file.is_file():
@@ -213,10 +259,12 @@ def main():
                 return
             if not data.get('thread'):
                 fail('尚未取得有效的 Codex 会话编号，请核实已产生的改动后重新交接。')
-        execute(path, data, body, is_git)
+        execute(path, data, body, is_git, settings(args, data))
 
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, RuntimeError, ValueError, sp.SubprocessError) as ex:
+    except (RuntimeError, ValueError) as ex:
+        fail(str(ex))
+    except (OSError, sp.SubprocessError) as ex:
         fail('本次交接未完成，请检查权限、项目目录与可执行文件。' + str(ex))

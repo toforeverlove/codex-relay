@@ -110,3 +110,133 @@ def project_lock(folder):
         except OSError as exc:
             raise RuntimeError('未能锁定项目。请检查是否有其他交接正在执行以及目录权限。') from exc
         yield
+
+
+@contextmanager
+def local_rpc(command):
+    """Talk only to the local Codex CLI. Non-interactive sessions never grant approvals."""
+    import json
+    from queue import Empty, Queue
+    from threading import Thread
+    from time import monotonic
+    proc = subprocess.Popen(command + ['app-server', '--stdio'], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            encoding='utf-8', errors='replace')
+    messages = Queue()
+
+    def read():
+        try:
+            with proc.stdout:
+                for line in proc.stdout:
+                    messages.put(line)
+        finally:
+            messages.put(None)
+
+    reader = Thread(target=read, daemon=True)
+    reader.start()
+
+    def send(obj):
+        proc.stdin.write(json.dumps(obj) + '\n')
+        proc.stdin.flush()
+
+    def incoming(timeout=None):
+        try:
+            raw = messages.get(timeout=timeout)
+        except Empty:
+            raise RuntimeError('本地 Codex 服务响应超时。') from None
+        if raw is None:
+            raise RuntimeError('本地 Codex 服务已退出，未收到完整结果。')
+        message = json.loads(raw)
+        if 'method' in message and 'id' in message:
+            send({'id': message['id'], 'error': {'code': -32601, 'message': 'No interactive approval'}})
+        return message
+
+    pending = []
+    def request(num, method, params):
+        send({'id':num, 'method':method, 'params':params})
+        end = monotonic() + 45
+        while True:
+            msg = incoming(max(0, end-monotonic()))
+            if msg.get('id') == num and 'method' not in msg:
+                if 'error' in msg:
+                    raise RuntimeError(f"Codex {method} 失败，" + str(msg['error'].get('message',''))[:350])
+                return msg['result']
+            if msg.get('method') in ('turn/completed', 'item/completed'):
+                pending.append(msg)
+
+    def next_event():
+        return pending.pop(0) if pending else incoming()
+
+    try:
+        request(1, 'initialize', {'clientInfo': {'name':'codex_relay', 'version':'1.2.0'}})
+        send({'method':'initialized', 'params':{}})
+        yield request, next_event
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        reader.join(timeout=1)
+
+
+def base_model(command, thread_id=None):
+    """Resolve capabilities for partial requests without starting a turn."""
+    with local_rpc(command) as (rpc, _):
+        if thread_id:
+            th = rpc(2, 'thread/read', {'threadId':thread_id})['thread']
+            return th.get('model')
+        config = rpc(2, 'config/read', {'cwd':str(Path.cwd()), 'includeLayers':False})['config']
+        if config.get('model'):
+            return config['model']
+        rows = rpc(3, 'model/list', {})['data']
+        return next((row.get('model') or row.get('id') for row in rows if row.get('isDefault')), None)
+
+
+def resume_with_tier(command, tid, prefs, instructions):
+    """exec resume cannot set --service-tier. Use turn/start on that same saved CLI thread."""
+    with local_rpc(command) as (rpc, read):
+        cwd = Path.cwd()
+        th = rpc(2, 'thread/read', {'threadId':tid})['thread']
+        if th['id'] != tid or not os.path.samefile(th['cwd'], cwd):
+            raise RuntimeError('Codex 会话与当前项目不匹配，已停止。')
+        if (th.get('status') or {}).get('type') == 'active':
+            raise RuntimeError('该 Codex 会话仍在执行，请勿重复启动。')
+        tier = 'priority' if prefs['fast']=='on' else None
+        resume = dict(threadId=tid, cwd=str(cwd), serviceTier=tier, approvalPolicy='never',
+                      sandbox='workspace-write', excludeTurns=True)
+        turn = dict(threadId=tid, serviceTier=tier, input=[{'type':'text','text':instructions}])
+        if 'model' in prefs:
+            resume['model'] = turn['model'] = prefs['model']
+        if 'effort' in prefs:
+            resume['config'] = {'model_reasoning_effort':prefs['effort']}
+            turn['effort'] = prefs['effort']
+        result = rpc(3, 'thread/resume', resume)
+        if result['thread']['id'] != tid or not os.path.samefile(result['cwd'], cwd):
+            raise RuntimeError('恢复的会话与原任务不一致，已停止。')
+        actual = result.get('serviceTier')
+        if actual not in (('priority','fast') if tier else (None,'default','standard')):
+            raise RuntimeError('Codex 未接受 Fast 设置，未启动返工。')
+        for option, field in [('model', 'model'), ('effort', 'reasoningEffort')]:
+            if option in prefs and result.get(field) != prefs[option]:
+                raise RuntimeError(f'Codex 未接受指定的 {option}，未启动返工。')
+        turn_id = rpc(4, 'turn/start', turn)['turn']['id']
+        last = ''
+        while True:
+            msg = read()
+            params = msg.get('params') or {}
+            if params.get('threadId') != tid:
+                continue
+            if msg.get('method') == 'item/completed' and params.get('turnId') == turn_id:
+                item = params['item']
+                if item.get('type') == 'agentMessage' and item.get('phase') in (None, 'final_answer'):
+                    last = item.get('text', '')
+            if msg.get('method') == 'turn/completed' and params['turn']['id'] == turn_id:
+                if params['turn']['status'] != 'completed' or not last:
+                    detail = (params['turn'].get('error') or {}).get('message', '')
+                    raise RuntimeError('返工未完成，先检查项目和任务记录。' + str(detail)[:350])
+                return last

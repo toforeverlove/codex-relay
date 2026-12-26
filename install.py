@@ -1,7 +1,6 @@
 """Install the project-local skill without changing the project's Git settings."""
 import argparse
 import hashlib
-import os
 from pathlib import Path
 import shutil
 import stat
@@ -10,16 +9,27 @@ import sys
 import tempfile
 
 SOURCE = Path(__file__).resolve().parent / "codex-relay"
-FILES = ("SKILL.md", "scripts/relay.py", "scripts/runtime_support.py")
-# The two unmodified files shipped by the original Mac installer.
+FILES = ("SKILL.md", "scripts/relay.py", "scripts/runtime_support.py", "scripts/selection.py")
+# SHA-256 of the exact skill files in the v1.0.0 and v1.1.0 release archives.
 LEGACY = {
-    "SKILL.md": "206cdac1c80fb00fcdb52e26843609e14cb7c78e70d86225a5283bb3a77a5244",
-    "scripts/relay.py": "a6d8926b3a0abdc23ff6ac8e3db629843b6233e810a43f2e6535c39bf67a4133",
+    "v1.0.0": {
+        "SKILL.md": "206cdac1c80fb00fcdb52e26843609e14cb7c78e70d86225a5283bb3a77a5244",
+        "scripts/relay.py": "a6d8926b3a0abdc23ff6ac8e3db629843b6233e810a43f2e6535c39bf67a4133",
+    },
+    "v1.1.0": {
+        "SKILL.md": "fc865b06dc2e81c53e1180c06a38569bf9ee512ac44149d90e3b1f3de92157cc",
+        "scripts/relay.py": "48504f9ac1df4cabbcee2f435af391d356d3fb693a643b8bce4a3b72efea4ef8",
+        "scripts/runtime_support.py": "d6c61181ab78dd0bdb48c10798aa15068dafb4f2c28e036635674b18a925c90a",
+    },
 }
 
 
 class LegacyInstall(ValueError):
     """Only an exact match can use the backup-and-upgrade path."""
+
+    def __init__(self, version, dest):
+        self.version = version
+        super().__init__(f"检测到原版 {version}。使用 --upgrade 可先备份再升级。\n{dest}")
 
 
 def check_path(path):
@@ -37,19 +47,26 @@ def check_tree(base):
         check_path(base / rel)
 
 
-def legacy_matches(dest):
+def layout_matches(dest, files):
+    # Include dotfiles. Never silently replace a user's extra file or directory.
     if not dest.is_dir() or not (dest / "scripts").is_dir():
         return False
     if {p.name for p in dest.iterdir()} != {"SKILL.md", "scripts"}:
         return False
-    if {p.name for p in (dest / "scripts").iterdir()} != {"relay.py"}:
-        return False
-    return all((dest / name).is_file()
-               and hashlib.sha256((dest / name).read_bytes()).hexdigest() == digest
-               for name, digest in LEGACY.items())
+    scripts = {"scripts/" + p.name for p in (dest / "scripts").iterdir()}
+    return scripts == set(files) - {"SKILL.md"} and all((dest / name).is_file() for name in files)
 
 
-def reserve_backup(folder):
+def legacy_version(dest):
+    for version, files in LEGACY.items():
+        if layout_matches(dest, files) and all(
+                hashlib.sha256((dest / name).read_bytes()).hexdigest() == digest
+                for name, digest in files.items()):
+            return version
+    return None
+
+
+def reserve_backup(folder, version):
     root = folder / ".codex-relay-backups"
     check_path(root)
     root.mkdir(mode=0o700, exist_ok=True)
@@ -58,7 +75,7 @@ def reserve_backup(folder):
     if not ignore.exists():
         with ignore.open("x", encoding="utf-8") as stream:
             stream.write("*\n")
-    return Path(tempfile.mkdtemp(dir=root, prefix="v1.0.0-")) / "codex-relay"
+    return Path(tempfile.mkdtemp(dir=root, prefix=version + "-")) / "codex-relay"
 
 
 def install(folder, upgrade=False):
@@ -76,15 +93,16 @@ def install(folder, upgrade=False):
     check_path(dest.parent.parent)
     check_path(dest.parent)
     check_tree(dest)
-    existing = dest.exists()
-    if existing:
-        if all((dest / rel).is_file() and (dest / rel).read_bytes() == (SOURCE / rel).read_bytes()
-               for rel in FILES):
-            return f"三个技能文件均已安装且与本版本一致，没有改动。\n{dest}"
-        if not legacy_matches(dest):
+    version = None
+    if dest.exists():
+        if layout_matches(dest, FILES) and all(
+                (dest / rel).read_bytes() == (SOURCE / rel).read_bytes() for rel in FILES):
+            return f"四个技能文件均已安装且与本版本一致，没有改动。\n{dest}"
+        version = legacy_version(dest)
+        if not version:
             raise ValueError(f"已有本地修改、额外文件或其他版本。已保留原目录，请先备份并核对。\n{dest}")
         if not upgrade:
-            raise LegacyInstall(f"检测到原版 v1.0.0。使用 --upgrade 可先备份再升级。\n{dest}")
+            raise LegacyInstall(version, dest)
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     backup = None
@@ -94,10 +112,10 @@ def install(folder, upgrade=False):
         for rel in FILES:
             shutil.copyfile(SOURCE / rel, staged / rel)
         check_tree(dest)
-        if existing:
-            if not legacy_matches(dest):
+        if version:
+            if legacy_version(dest) != version:
                 raise ValueError("原目录内容已变化，请核对后再试。")
-            backup = reserve_backup(folder)
+            backup = reserve_backup(folder, version)
             dest.rename(backup)
         elif dest.exists():
             raise ValueError("目标目录已变化，请核对后再试。")
@@ -143,7 +161,7 @@ def dialog(action, text):
         if action == "choose":
             return input("Project folder (absolute path): ").strip().strip('"')
         if action == "upgrade":
-            return input("Back up and upgrade the unmodified v1.0.0 skill? [y/N] ").lower() == "y"
+            return input(text + " [y/N] ").lower() == "y"
         return False
     try:
         if action == "choose":
@@ -158,7 +176,7 @@ def dialog(action, text):
 def main():
     parser = argparse.ArgumentParser(description="在指定项目中安装 Codex Relay。")
     parser.add_argument("--project", type=Path, help="已有项目的绝对路径，省略时弹出选择框。")
-    parser.add_argument("--upgrade", action="store_true", help="仅备份并升级未改动的 v1.0.0。")
+    parser.add_argument("--upgrade", action="store_true", help="仅备份并升级未改动的 v1.0.0 或 v1.1.0。")
     args = parser.parse_args()
     interactive = args.project is None
     try:
@@ -167,10 +185,10 @@ def main():
             return 0
         try:
             text = install(Path(folder), args.upgrade)
-        except LegacyInstall:
+        except LegacyInstall as legacy:
             if not interactive:
                 raise
-            if not dialog("upgrade", f"在 {folder} 中检测到原版 v1.0.0。\n要备份旧技能到项目下的 .codex-relay-backups 并升级吗？"):
+            if not dialog("upgrade", f"在 {folder} 中检测到原版 {legacy.version}。\n要备份旧技能到项目下的 .codex-relay-backups 并升级吗？"):
                 return 0
             text = install(Path(folder), upgrade=True)
         code = 0

@@ -29,9 +29,14 @@ for line in sys.stdin:
     if method == "initialized":
         continue
     if method == "initialize":
+        assert req["params"]["clientInfo"]["version"] == "1.2.0"
         data = {}
     elif method == "thread/read":
         data = {"thread": {"id": req["params"]["threadId"], "cwd": sys.argv[1]}}
+        if sys.argv[2] == "snapshot":
+            data["thread"].update(model="current-model", reasoningEffort="high", serviceTier="priority")
+        elif sys.argv[2] == "partial":
+            data["thread"].update(model="current-model", reasoningEffort=None, serviceTier=None)
     elif method == "thread/turns/list":
         assert req["params"]["limit"] == 10
         assert req["params"]["itemsView"] == "full"
@@ -41,6 +46,8 @@ for line in sys.stdin:
             {"type":"commandExecution", "status":"failed", "exitCode":1},
             {"type":"agentMessage", "phase":"final_answer", "text":"目录\r\n已检查"},
         ]}]}
+        if sys.argv[2] == "snapshot":
+            data["data"].insert(0, {"status":"inProgress", "items":[]})
     else:
         raise ValueError("unapproved method")
     print(json.dumps({"method":"notification"}), flush=True)
@@ -77,10 +84,40 @@ class VerifyTests(unittest.TestCase):
         self.assertIn("成功 1 条，失败 1 条", message)
         self.assertIn("已记录审核意见", message)
         self.assertIn("无法确认审核模型", message)
+        self.assertIn("未记录请求参数", message)
+        self.assertIn("服务层 未返回", message)
+        self.assertNotIn("Fast 请求关闭", message)
         self.assertEqual(self.task.read_bytes(), before)
         self.events.append(dict(self.events[0]))
         self.save()
         self.assertIn("还没有保存审核意见", verify.verify(self.project)[1])
+
+    def test_selection_history_separate_from_thread_snapshot(self):
+        self.argv[-1] = "snapshot"
+        self.events[0]["selection"] = {"model":"first-model", "effort":"low", "fast":"off"}
+        self.events.append(dict(self.events[0], selection={"model":"second-model", "effort":"ultra", "fast":"on"}))
+        self.save()
+        ok, message = verify.verify(self.project)
+        self.assertTrue(ok, message)
+        self.assertIn("第 1 轮  模型 first-model · 推理强度 low · Fast 请求关闭", message)
+        self.assertIn("本轮  模型 second-model · 推理强度 ultra · Fast 请求开启", message)
+        self.assertIn("会话当前配置（Codex 返回）  模型 current-model · 推理强度 high · 服务层 priority", message)
+        self.assertIn("匹配的是历史轮次", message)
+        self.assertIn("无法确认本轮 Fast 是否生效或实际计费档位", message)
+
+    def test_omitted_settings_and_unknown_service_tier(self):
+        self.argv[-1] = "partial"
+        self.events[0]["selection"] = {}
+        self.events.append(dict(self.events[0], selection={"fast":"on"}))
+        self.save()
+        ok, message = verify.verify(self.project)
+        self.assertTrue(ok, message)
+        self.assertIn("第 1 轮  模型 未指定 · 推理强度 未指定 · Fast 未指定", message)
+        self.assertIn("本轮  模型 未指定 · 推理强度 未指定 · Fast 请求开启", message)
+        self.assertIn("由 Codex CLI 或原会话决定", message)
+        self.assertIn("模型 current-model · 推理强度 未返回 · 服务层 未返回", message)
+        self.assertNotIn("历史轮次", message)
+        self.assertNotIn("Fast 请求关闭", message)
 
     def test_rejects_mismatches(self):
         for delta in ({"text":"目录"}, {"report":"另一个回答"}, {"state":"未完成"}):
