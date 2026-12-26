@@ -2,32 +2,56 @@
 
 在 **Antigravity** 里和 Gemini 讨论需求，由本机 **Codex** 改文件、跑测试，再由 **Gemini** 检查实际结果。你可以在同一个聊天里确认方案、查看验收结果，或按任务编号继续返工。
 
-[下载 Mac 安装包](https://github.com/toforeverlove/codex-relay/releases/download/v1.0.0/codex-relay-macos-v1.0.0.zip) · [查看版本与校验文件](https://github.com/toforeverlove/codex-relay/releases/tag/v1.0.0) · [第一次验证](#第一次验证) · [日常使用规范](#日常使用规范) · [调试与排错](#调试与排错)
+**Windows 和 macOS 共用一个安装包。** 支持普通文件夹、Git 仓库和独立工作树。在每台电脑分别安装和登录，旧电脑上的任务编号与会话不会自动迁移。
+
+[下载 v1.1.0 通用包](https://github.com/toforeverlove/codex-relay/releases/download/v1.1.0/codex-relay-v1.1.0.zip) · [版本与校验文件](https://github.com/toforeverlove/codex-relay/releases/tag/v1.1.0) · [准备环境](#准备环境) · [手动安装](#手动安装) · [第一次验证](#第一次验证) · [日常使用规范](#日常使用规范) · [调试与排错](#调试与排错)
 
 ## 交给 Agent 下载和安装
 
-先在 Agent 里打开**要使用技能的项目**，然后复制下面整段话。任何具备私有仓库读取权限、本机文件访问和命令执行能力的 Agent 都可以照做。仓库是私有的，只有链接无法取得访问权。
+在能访问本机的 Agent 里打开**要使用技能的项目**，复制下面一段话。执行安装的 Agent 需要本机文件访问、命令执行和这个私有仓库的读取权限。安装后在 Antigravity 的本地工作区使用技能。
 
 ```text
-请把私有仓库 https://github.com/toforeverlove/codex-relay 的 v1.0.0 安装到我当前的本地项目。项目根目录不明确时先问我。用已有 GitHub 授权下载该版本的 Release 包 codex-relay-macos-v1.0.0.zip 和 SHA256SUMS，校验通过后解压，也可直接检出同名标签。无权访问时提示我登录有权限的账号，不索要令牌。将下载内容和核验工具保留在项目外。阅读 README，核对安装器后，在 Mac 上用 /bin/bash 运行包内的「安装到项目.command」，通过 --project 传入项目绝对路径。不要覆盖已有改动、初始化项目 Git 或更改全局设置。安装失败或版本冲突就停止。仅在两个已安装文件与下载版本均一致时，从项目根目录运行 /usr/bin/python3 -I .agents/skills/codex-relay/scripts/relay.py check 自检，不启动模型任务。最后报告版本、安装位置、自检结果、核验工具位置和下一步。若环境不支持安装，请交付已下载的包并说明限制。
+请把私有仓库 https://github.com/toforeverlove/codex-relay 的 v1.1.0 安装到我当前打开的本地项目。先识别 Windows 或 macOS，项目不明确时只问我目标路径。使用已有 GitHub 授权，把 Release 中的 codex-relay-v1.1.0.zip 和 SHA256SUMS 下载到项目外，校验通过后完整解压，保留独立核验工具。也可直接检出同名版本标签。若无权限请提示我登录有权账号，不索要令牌。阅读 README，核对 Python 3.9+ 和本机 Codex CLI，按系统选择 Python 启动器，运行 install.py 并通过 --project 传入项目绝对路径。仅当安装器明确识别出未改动的 v1.0.0 时，可加 --upgrade 备份升级。不要覆盖本地修改、初始化 Git 或更改全局设置。安装失败就停止。核对三个技能文件后，在项目根目录运行 relay.py 的 check 自检，不启动模型任务。最后告诉我版本、安装路径、Codex 入口和登录状态、核验工具位置及下一步。
 ```
 
-安装完成后，重新打开 Antigravity 的本地项目，选择 Gemini，按下方步骤验证。其他 Agent 可以帮忙安装，日常规划和审核在 Antigravity 中进行。
+## 准备环境
+
+两种系统都需要在本机打开 Antigravity、选择可用的 Gemini，并让 Codex CLI 完成登录。只在 Git 项目中需要 Git。普通文件夹可以直接选用。安装器仅复制技能文件，不会安装软件、更改系统配置或发送模型任务。
+
+| | Windows 原生环境 | macOS |
+| --- | --- | --- |
+| Python | [Python 3.9 或以上](https://www.python.org/downloads/windows/)，建议保留 Tcl/Tk 和 Python 启动器，确保 py 或 python 可用 | 系统 Python 3.9 或以上，缺失时检查 Mac 命令行开发工具 |
+| Codex | 按 [OpenAI 的 Windows 安装说明](https://learn.chatgpt.com/docs/cli) 安装 Codex CLI，用 Windows 终端打开一次并登录。确认本机能找到 codex.exe 或 npm 安装的 codex.cmd | 优先使用应用程序文件夹中 ChatGPT.app 自带的 Codex，其次查找已安装的 Codex CLI |
+| 安装入口 | **install-windows.cmd** | **安装到项目.command** |
+| 调用核验入口 | **verify-windows.cmd** | **核验Codex调用.command** |
+
+Windows 直接用本地磁盘上的项目和原生 PowerShell，无需额外配置 WSL。若只在 WSL 内安装了 Codex，Windows 侧仍需准备可用的原生 CLI。桌面应用已登录时也请以本技能自检显示的实际 CLI 登录状态为准。安装 Python 或 Codex 后，请完全退出并重启 Antigravity 以刷新环境。
 
 ## 手动安装
 
-**适用环境**　macOS、本地 Antigravity 工作区、可用的 Gemini、已登录的 ChatGPT 桌面应用、系统 Python 3。Git 项目还需要系统 Git。普通文件夹也能用，无需创建 Git 仓库。这个版本固定调用 [执行脚本](codex-relay/scripts/relay.py) 中指定的 ChatGPT 应用内置 Codex，单独安装在终端里的同名命令不会替代它。
+1. 用有权限的 GitHub 账号打开 [v1.1.0](https://github.com/toforeverlove/codex-relay/releases/tag/v1.1.0)，在 **Assets** 下载 **codex-relay-v1.1.0.zip** 和 **SHA256SUMS**。可让 Agent 对照校验文件检查压缩包，校验失败就停止。完整解压到项目外，保留文件夹供以后核验。
+2. 双击上表对应的安装入口，选择在 Antigravity 中打开的项目根文件夹。每个项目安装一次。同版会保留现状。原版 v1.0.0 可按弹窗提示备份升级。若含本地改动，安装器会停止。
+3. 重新打开 Antigravity 本地项目，选择 Gemini，输入 `/codex-relay`。若没有显示，先看[调试与排错](#调试与排错)。
 
-1. 用有权限的 GitHub 账号打开 [v1.0.0](https://github.com/toforeverlove/codex-relay/releases/tag/v1.0.0)，在 **Assets** 中下载 `codex-relay-macos-v1.0.0.zip` 并完整解压。可以让 Agent 用同一页的 SHA256SUMS 比对压缩包，校验失败时停止安装。保留解压目录，里面还有独立核验工具。
-2. 双击 **安装到项目.command**，选择平常在 Antigravity 打开的项目根文件夹。每个项目安装一次。相同版本会提示已安装，遇到不同版本会保留原文件并停止。
-3. 重新打开该项目，在聊天框选择 Gemini，输入 `/codex-relay`。若菜单没有显示，先看[调试与排错](#调试与排错)。
-
-**手动复制也可以。** 在 Finder 按 ⌘⇧. 显示隐藏目录。把包内含有 `SKILL.md` 的 **codex-relay** 文件夹复制到项目的 `.agents/skills/` 下，缺少的目录可以创建。遇到同名目录先核对内容。下表列出安装到项目内的两个文件。
+**手动复制也可以。** 将解压目录里直接含有 SKILL.md 的 **codex-relay** 子文件夹复制到项目的 `.agents/skills/` 下。缺少的上级目录可以创建，遇到同名目录先核对内容。项目中应有以下三个文件。
 
 | 相对项目根目录的路径 | 用途 |
 | --- | --- |
 | `.agents/skills/codex-relay/SKILL.md` | Gemini 读取分工、交接和复核规则 |
 | `.agents/skills/codex-relay/scripts/relay.py` | 调用 Codex、记录回执并续接会话 |
+| `.agents/skills/codex-relay/scripts/runtime_support.py` | 识别 Codex 位置、管理项目记录和跨进程锁 |
+
+<details>
+<summary>供安装 Agent 使用的无弹窗入口</summary>
+
+以下从解压目录运行。Windows 的 Python 前缀为 `py -3 -I -X utf8`，没有 py 时使用 `python -I -X utf8`。macOS 使用 `/usr/bin/python3 -I -X utf8`。将下列参数接在 Python 前缀后面，替换占位内容并为带空格的路径保留引号。
+
+- 安装使用 `install.py --project "项目绝对路径"`。仅对原版 v1.0.0 可加 `--upgrade`。
+- 自检先切换到已安装技能的项目根目录，再使用 `.agents/skills/codex-relay/scripts/relay.py check`。
+- 核验回到解压目录，使用 `verify.py --project "项目绝对路径" --task 任务编号`。已核实返回 0，未核实返回非零值。
+- Windows 如果 PowerShell 传入中文乱码，请按 [SKILL.md](codex-relay/SKILL.md) 约定使用 UTF-8，或对 start、review、fix 使用 `--input-file "UTF-8 文本路径"`。
+
+</details>
 
 ## 第一次验证
 
@@ -47,7 +71,7 @@
 
 ### 3. 从 Codex 一侧核对
 
-完成后双击解压目录里的 **核验Codex调用.command**，选择相同项目和任务编号。只有一条记录时会自动选中。核验器通过本机 Codex 读取该会话最近 10 轮，在已完成的轮次中核对最后一次交接的工作目录、会话编号、任务正文和最终回执。
+完成后在解压目录里双击 Windows 的 **verify-windows.cmd** 或 macOS 的 **核验Codex调用.command**，选择相同项目和任务编号。只有一条记录时会自动选中。核验器通过本机 Codex 读取该会话最近 10 轮，在已完成的轮次中核对最后一次交接的工作目录、会话编号、任务正文和最终回执。
 
 | 看到的结果 | 可以确认什么 |
 | --- | --- |
@@ -79,18 +103,23 @@
 | 现象 | 具体操作 |
 | --- | --- |
 | 私有仓库返回 404 或下载被拒 | 核实浏览器或 Agent 当前登录的 GitHub 账号有仓库读取权限。在已授权的账号下重试，勿把令牌粘贴给模型。 |
-| 双击安装器打不开 | 完整解压后按上面的手动复制方法安装。若提示 Python 不可用，先检查 Mac 的命令行开发工具。 |
-| 找不到技能 | 核对两份文件的层级，避免多套一层目录。重新打开本地工作区，在自定义设置中查看 [Antigravity 项目技能](https://antigravity.google/docs/skills/)。也可以直接说「按本项目 .agents/skills/codex-relay/SKILL.md 做环境自检」。 |
-| 找不到 Codex 或未登录 | 确认 ChatGPT.app 在「应用程序」中，打开应用完成 Codex 登录。若升级改变了内置命令路径，需要同时检查执行脚本和核验器使用的路径。 |
+| 双击安装器打不开 | 先确认已完整解压，按系统检查 Python。缺少 Tcl/Tk 时可以通过无弹窗入口操作。不要关闭系统保护。 |
+| 找不到技能 | 核对三个文件的层级，避免多套一层目录。重新打开本地工作区，在自定义设置中查看 [Antigravity 项目技能](https://antigravity.google/docs/skills/)。也可以直接说「按本项目 .agents/skills/codex-relay/SKILL.md 做环境自检」。 |
+| 找不到 Codex 或未登录 | Windows 先在原生终端确认 CLI 可启动并登录。Mac 可检查 ChatGPT.app。自检显示的路径应与预期一致。需要自定义时，两端均支持环境变量 CODEX_RELAY_BIN 指向可信可执行文件的绝对路径，Windows 可选 .exe 或 .cmd。确保核验器和 Antigravity 使用同一环境。 |
 | 终端权限或网络错误 | 展开 Antigravity 的操作记录，确认具体被拦截的命令。只批准本次必要操作。检查登录、网络和可用额度后再继续。 |
 | 编号已存在、正在执行或中断 | 先查看该编号的记录和项目现状，等待仍在运行的进程结束。有会话编号就续接原任务。没有编号时先核对已产生的改动，再决定是否另开任务。 |
-| 核验器报暂无任务或无法核实 | 仅自检不会生成任务。确认选的是同一项目、同一工作树、同一台 Mac 和同一账号。任务未完成、历史已删除、匹配轮次超出最近 10 轮或本机接口变化都可能导致无法核实。 |
+| 核验器报暂无任务或无法核实 | 仅自检不会生成任务。确认选的是同一项目、同一工作树、同一台电脑 和同一账号。任务未完成、历史已删除、匹配轮次超出最近 10 轮或本机接口变化都可能导致无法核实。 |
 
 ## 记录、升级和卸载
 
 - 普通文件夹将交接记录保存在 `.codex-relay-local/`，按文件大小和时间戳提示可能的变动。它会跳过常见缓存、虚拟环境等目录，无法还原旧内容。后续在此项目启用 Git 时会沿用原记录。
 - Git 仓库通常使用 `.git/codex-relay/`。独立工作树使用自己的 Git 元数据目录。换电脑、重新克隆或更换工作树时，原任务记录不会随代码自动迁移。
-- **交接说明、回执和审核意见以明文保存在本机。** 只在允许 Google 和 OpenAI 处理的项目使用。分享目录时排除任务记录、凭证和私人数据。安装的两个技能文件可能出现在 Git 的未跟踪文件列表中，提交前请逐个核对。
-- 升级前停止正在运行的交接，把旧技能目录移到项目外备份，确认原位置已空，再核对新旧内容、安装并自检。要回退就恢复备份。卸载只需移走 `.agents/skills/codex-relay/` 并重新打开项目。交接记录和两款应用的聊天历史会分别保留。
+- **交接说明、回执和审核意见以明文保存在本机。** 只在允许 Google 和 OpenAI 处理的项目使用。分享目录时排除任务记录、凭证和私人数据。安装的三个技能文件可能出现在 Git 的未跟踪文件列表中，提交前请逐个核对。
+- 升级前等待正在运行的交接结束。对未改过的 v1.0.0，确认升级后原文件会移到项目下的 `.codex-relay-backups/`，新版本保留任务记录。本地修改过的目录请先移出项目备份，核对后再安装。回退时先移走新版目录再恢复旧版备份。
+- 卸载只需移走 `.agents/skills/codex-relay/` 并重新打开项目。备份、交接记录和两款应用的聊天历史会分别保留。打包分享项目时请同时排除备份和本地记录。
 
-维护者可在源码根目录运行 `/usr/bin/python3 -I tests/test_relay.py` 做离线回归。测试使用临时项目和模拟 Codex，不需要 GitHub 或模型账号。
+## 兼容性测试
+
+[Windows 测试记录](https://github.com/toforeverlove/codex-relay/actions/workflows/windows.yml) 包括安装与冲突保护、中文输入及路径、并发锁、模拟任务与核验，以及实际 Codex CLI 的版本、参数和本地服务握手。自动测试没有使用个人登录，也没有向模型发送任务。首次在自己的电脑上使用时，请完成上面的只读任务。
+
+维护者可以在源码根目录用对应的 Python 前缀加 `-m unittest discover -s tests -v` 运行离线测试。测试只使用临时项目和模拟 Codex。
