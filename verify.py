@@ -82,7 +82,8 @@ def client(timeout=25):
         except OSError:
             pass
         try:
-            proc.wait(timeout=1)
+            # Leave time for the Windows .cmd wrapper to wait for the native CLI.
+            proc.wait(timeout=5 if os.name == 'nt' else 1)
         except sp.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=3)

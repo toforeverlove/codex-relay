@@ -177,7 +177,7 @@ def local_rpc(command):
         except OSError:
             pass
         try:
-            proc.wait(timeout=2)
+            proc.wait(timeout=5 if os.name == 'nt' else 2)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)

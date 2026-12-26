@@ -3,10 +3,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,15 +100,30 @@ stream_max_retries = 0
     assert len(set(ids.values())) == 3
     assert (home/'config.toml').read_text(encoding='utf-8') == config
     assert '已核实' in run(ROOT/'verify.py', '--project', str(project), '--task', 'one')
-    print('PASS: real CLI requests, per-task state, Fast changes, verifier and unchanged defaults.')
+
+
+def cleanup(temp):
+    # Windows may keep a handle to CODEX_HOME briefly after the CLI exits.
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            shutil.rmtree(temp)
+            return
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) not in (32, 145) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
 
 
 if __name__ == '__main__':
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
         server.requests = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        temp = Path(tempfile.mkdtemp(dir=Path.cwd())).resolve()
         try:
-            with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp:
-                check(server, Path(temp).resolve())
+            check(server, temp)
         finally:
             server.shutdown()
+            cleanup(temp)
+            assert not temp.exists(), 'Test directory not removed'
+    print('PASS: real CLI requests, per-task state, Fast changes, verifier, unchanged defaults and cleanup.')
