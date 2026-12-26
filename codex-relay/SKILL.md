@@ -15,13 +15,29 @@ description: 在 Antigravity 的 Gemini 会话里做方案、交给本机 Codex 
 
 ## 运行
 
-在用户安装技能的项目文件夹内操作。支持普通文件夹和 Git 仓库。不要初始化 Git。下文的“助手”是随技能安装的本地脚本。实际命令前缀为 `/usr/bin/python3 -I .agents/skills/codex-relay/scripts/relay.py`。首次使用先在此前缀后加 `check` 自检。以下动作紧接命令前缀。
+在项目根目录操作。支持普通文件夹和 Git 仓库。不要初始化 Git。命令根据本地系统选择，以下动作接在命令前缀之后。
 
-1. 为新任务生成唯一短编号，例如 `filter-1219-a`，告诉用户。已有任务用 `show 编号` 查阅记录。忘记编号用 `list`。禁止猜测“最近一次”。
-2. 新任务用 `start 编号`。通过标准输入提供用户需求、决定、约束、相关路径、实现方案、验收标准和测试方法。用带单引号的 here-document，结束标记必须独占一行且不出现在正文中，禁止把交接内容拼成可执行命令。运行格式如下，替换编号和正文。
+| 本地环境 | 命令前缀 |
+| --- | --- |
+| Windows 原生 PowerShell | `py -3 -I -X utf8 .agents/skills/codex-relay/scripts/relay.py` |
+| macOS 终端 | `/usr/bin/python3 -I -X utf8 .agents/skills/codex-relay/scripts/relay.py` |
+
+Windows 缺少 py 时可用已确认的 Python 3.9+ 的 `python` 命令替代 `py -3`。首次使用运行 `check` 自检，确认实际 Codex 路径、版本、登录状态和项目模式。失败时按原始错误说明下一步，不要改系统设置或静默切换账号。非执行类动作如 `list` 和 `show` 不启动 Codex。
+
+1. 为新任务生成唯一短编号，例如 `filter-1219-a`，告诉用户。编号以小写字母或数字开头，可含小写字母、数字、短横线和下划线，避开 Windows 设备名。新需求用 `start 编号`。已有任务用 `show 编号` 查阅记录。忘记编号用 `list`，不要猜测最近一次。
+2. 对 `start 编号`、`fix 编号` 和 `review 编号`，通过 UTF-8 标准输入或 `--input-file` 提供正文。新任务写清需求、决定、约束、路径、方案和验收办法。不要把正文当命令执行。PowerShell 用单引号 here-string，若正文包含独占一行的结束标记，改用临时 UTF-8 文本和 `--input-file`，结束后删除本次创建的临时文件。下面两种示例按操作系统选用其一。
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+@'
+目的、决定和不能改动的内容
+需要完成的步骤、关键路径
+逐项验收条件、测试方法
+'@ | py -3 -I -X utf8 .agents/skills/codex-relay/scripts/relay.py start filter-1219-a
+```
 
 ```sh
-/usr/bin/python3 -I .agents/skills/codex-relay/scripts/relay.py start filter-1219-a <<'END_RELAY_INPUT'
+/usr/bin/python3 -I -X utf8 .agents/skills/codex-relay/scripts/relay.py start filter-1219-a <<'END_RELAY_INPUT'
 目的、决定和不能改动的内容
 需要完成的步骤、关键路径
 逐项验收条件、测试方法

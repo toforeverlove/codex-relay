@@ -1,6 +1,5 @@
 """Project-local bridge for a Gemini conversation in Antigravity."""
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -12,40 +11,32 @@ import tempfile
 from datetime import datetime
 from uuid import UUID
 
-CODEX = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
-GIT = '/usr/bin/git'
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from runtime_support import codex_command, configure_io, git, is_link, project_lock, task_folder
+
 os.umask(0o077)
+
 
 def fail(message):
     raise SystemExit(message)
 
-def git(*args):
-    return sp.check_output([GIT, '--no-optional-locks', '-c', 'core.quotePath=false', *args],
-                           text=True, encoding='utf-8', errors='replace').rstrip('\n')
 
 def project():
     cwd = Path.cwd().resolve()
     expected = cwd / '.agents/skills/codex-relay/scripts/relay.py'
-    if Path(__file__).resolve() != expected or cwd in (Path('/'),Path.home().resolve()):
+    if Path(__file__).resolve() != expected or cwd in (Path(cwd.anchor), Path.home().resolve()):
         fail('请在已安装本技能的具体项目目录下运行。')
-    local = cwd / '.codex-relay-local'
-    if local.is_symlink():
-        fail('本地记录目录不能是符号链接。')
-    if (cwd / '.git').exists():
-        if Path(git('rev-parse','--show-toplevel')).resolve() != cwd:
-            fail('请检查当前项目的 Git 元数据。')
-        # Keep access to existing tasks if a plain project is later put under Git.
-        if local.is_dir() and (local / '.gitignore').is_file():
-            return local, True
-        return Path(git('rev-parse','--absolute-git-dir')) / 'codex-relay', True
-    return local, False
+    return task_folder(cwd), (cwd / '.git').exists()
+
 
 def check(is_git):
-    if not os.access(CODEX, os.X_OK):
-        fail('未找到 ChatGPT 应用内的 Codex。请先核实应用位置和版本。')
-    for a in (['--version'],['login','status']):
-        sp.run([CODEX, *a], check=True, stdin=sp.DEVNULL, timeout=25)
+    command = codex_command()
+    print('Codex 入口', command[0], flush=True)
+    for a in (['--version'], ['login', 'status']):
+        sp.run(command + a, check=True, stdin=sp.DEVNULL, timeout=25)
     print(('Git 项目' if is_git else '普通文件夹') + '模式，Codex 入口可用。未发送任务，模型联网和权限仍需在实际运行时验证。')
+
 
 def stamp():
     return datetime.now().astimezone().isoformat(timespec='seconds')
@@ -56,17 +47,17 @@ def save(path, data):
     os.replace(out.name, path)
 
 def status():
-    return git('status','--porcelain=v1','--untracked-files=normal','--',
+    return git(Path.cwd(), 'status','--porcelain=v1','--untracked-files=normal','--',
                '.',':(exclude).agents/skills/codex-relay/**')
 
 def snapshot():
     result = {}
     skip = {'.venv', 'venv', '.git', '.svn', '.pytest_cache', '.mypy_cache',
-            '__pycache__', '.ruff_cache', 'node_modules', '.codex-relay-local'}
+            '__pycache__', '.ruff_cache', 'node_modules', '.codex-relay-local', '.codex-relay-backups'}
     def inaccessible(err):
         result[str(err.filename)] = None
     for base, dirs, files in os.walk('.', onerror=inaccessible):
-        dirs[:] = [n for n in dirs if n not in skip and not (Path(base)/n).is_symlink()]
+        dirs[:] = [n for n in dirs if n not in skip and not is_link(Path(base)/n)]
         for name in files:
             p = Path(base) / name
             if name == '.DS_Store':
@@ -97,7 +88,7 @@ def changes(old, new):
 
 def execute(path, data, prompt, is_git):
     prior = data.get('thread')
-    opts = [CODEX,'-a','never','exec','-s','workspace-write','--no-subagents','--json']
+    opts = codex_command() + ['-a','never','exec','-s','workspace-write','--no-subagents','--json']
     if prior:
         opts += ['resume', str(UUID(prior))]
     if not is_git:
@@ -163,10 +154,14 @@ def execute(path, data, prompt, is_git):
         raise SystemExit(1)
 
 def main():
+    configure_io()
     parser = argparse.ArgumentParser()
     parser.add_argument('action', choices=['check','list','show','review','start','fix'])
     parser.add_argument('task', nargs='?')
+    parser.add_argument('--input-file', type=Path, help='UTF-8 交接说明文件，替代标准输入')
     args = parser.parse_args()
+    if args.input_file and args.action not in ('start', 'fix', 'review'):
+        parser.error('--input-file 仅用于 start、fix 和 review。')
     private, is_git = project()
     if args.action == 'check':
         check(is_git)
@@ -178,6 +173,8 @@ def main():
         return
     if not re.fullmatch('[a-z0-9][a-z0-9_-]{0,55}', args.task or ''):
         fail('请提供任务短编号，使用小写英文、数字、短横线或下划线。')
+    if re.fullmatch(r'con|prn|aux|nul|com[1-9]|lpt[1-9]', args.task):
+        fail('请勿使用 Windows 保留文件名作为任务编号。')
     path = private / (args.task + '.json')
     if path.is_symlink():
         fail('记录路径异常。')
@@ -186,22 +183,21 @@ def main():
             fail('项目中没有该编号。')
         print(path.read_text(encoding='utf-8'))
         return
-    body = sys.stdin.read().strip()
+    if args.input_file:
+        if not args.input_file.is_file():
+            fail('交接文件不存在。')
+        body = args.input_file.read_text(encoding='utf-8-sig').strip()
+    else:
+        body = sys.stdin.read().lstrip('\ufeff').strip()
     if not body:
         fail('交接内容为空。')
     private.mkdir(exist_ok=True, mode=0o700)
-    if private.name == '.codex-relay-local':
-        ignore = private / '.gitignore'
-        if not ignore.exists():
-            with ignore.open('x', encoding='utf-8') as ignored:
-                ignored.write('*\n')
-    if (private/'.lock').is_symlink():
-        fail('任务锁不能是符号链接。')
-    with (private/'.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            fail('同一工作树正在执行其他交接，请等待完成。')
+    with project_lock(private):
+        if private.name == '.codex-relay-local':
+            ignore = private / '.gitignore'
+            if not ignore.exists():
+                with ignore.open('x', encoding='utf-8') as ignored:
+                    ignored.write('*\n')
         if args.action == 'start':
             if path.exists():
                 fail('编号已存在，请先查看对应记录，勿覆盖。')
@@ -217,12 +213,10 @@ def main():
                 return
             if not data.get('thread'):
                 fail('尚未取得有效的 Codex 会话编号，请核实已产生的改动后重新交接。')
-        if not os.access(CODEX,os.X_OK):
-            fail('找不到 ChatGPT 自带的 Codex，请先自检。')
         execute(path, data, body, is_git)
 
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, sp.SubprocessError) as ex:
+    except (OSError, RuntimeError, ValueError, sp.SubprocessError) as ex:
         fail('本次交接未完成，请检查权限、项目目录与可执行文件。' + str(ex))
